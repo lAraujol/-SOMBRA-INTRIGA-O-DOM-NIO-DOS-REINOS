@@ -937,26 +937,48 @@ HTML_TEMPLATE = """
         </div>
     </div>
 
-    <script>
-        let estadoGlobal = null;
+   <script>
+        let estadoGlobal = {
+            banco: { classes: {}, inimigos: { comuns: {}, chefes: {}, boss_final: {} }, territorios: {} },
+            partida: { ativa: false, turno_global: 1, indice_jogador_atual: 0, jogadores: [], combate_ativo: null }
+        };
         let inimigosCombateTemp = [];
         let habsTempClasse = {};
         let habsTempInimigo = {};
 
+        async function apiCall(endpoint, options = {}) {
+            const url = endpoint.startsWith('/') ? endpoint.slice(1) : endpoint;
+            const config = {
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                ...options
+            };
+            const res = await fetch(url, config);
+            if (!res.ok) {
+                const errData = await res.json().catch(() => ({}));
+                throw new Error(errData.erro || `Erro HTTP ${res.status}`);
+            }
+            return res.json();
+        }
+
         async function carregarEstado() {
-            const res = await fetch('/api/estado');
-            estadoGlobal = await res.json();
-            renderizarTudo();
+            try {
+                estadoGlobal = await apiCall('api/estado');
+                renderizarTudo();
+            } catch (err) {
+                console.error("Falha ao sincronizar com o servidor:", err);
+                document.getElementById('resumoBanco').innerText = "⚠️ Modo local ativo (clique em Iniciar Nova Partida ou Grimório)";
+            }
         }
 
         function renderizarTudo() {
             const { banco, partida } = estadoGlobal;
-            const qtdC = Object.keys(banco.classes).length;
-            const qtdI = Object.values(banco.inimigos).reduce((acc, obj) => acc + Object.keys(obj).length, 0);
-            const qtdT = Object.keys(banco.territorios).length;
+            const qtdC = Object.keys(banco.classes || {}).length;
+            const qtdI = Object.values(banco.inimigos || {}).reduce((acc, obj) => acc + Object.keys(obj).length, 0);
+            const qtdT = Object.keys(banco.territorios || {}).length;
             document.getElementById('resumoBanco').innerText = `Grimório: ${qtdC} Classes • ${qtdI} Inimigos • ${qtdT}/12 Territórios`;
 
-            if (partida.ativa && partida.jogadores.length > 0) {
+            if (partida.ativa && partida.jogadores && partida.jogadores.length > 0) {
                 document.getElementById('btnContinuar').classList.remove('hidden');
             }
 
@@ -1009,7 +1031,6 @@ HTML_TEMPLATE = """
             document.getElementById('lblBarraExp').innerText = `${j.barra_turno || 0}%`;
             document.getElementById('fillBarraExp').style.width = `${j.barra_turno || 0}%`;
 
-            // Lista Grupo
             const divGrupo = document.getElementById('listaGrupo');
             divGrupo.innerHTML = partida.jogadores.map((jog, i) => `
                 <div class="card ${i === idx ? 'ativo' : ''}">
@@ -1022,7 +1043,6 @@ HTML_TEMPLATE = """
                 </div>
             `).join('');
 
-            // Território & Grid
             const tId = String(j.territorio_atual);
             const terr = banco.territorios[tId] || {
                 nome: `Território ${tId} (Não cadastrado)`,
@@ -1047,7 +1067,6 @@ HTML_TEMPLATE = """
             const descCasa = (terr.casas && terr.casas[String(j.casa_atual)]) || "Terreno livre. Nada acontece.";
             document.getElementById('boxDescCasa').innerHTML = `<strong>📍 Território ${tId} — Casa ${j.casa_atual}:</strong><br>${descCasa}`;
 
-            // Habilidades
             const divHabs = document.getElementById('listaHabsExploracao');
             if (j.classe && banco.classes[j.classe]) {
                 const habs = banco.classes[j.classe].habilidades;
@@ -1062,16 +1081,13 @@ HTML_TEMPLATE = """
         }
 
         async function moverJogador() {
-            const passos = document.getElementById('inputPassos').value;
-            const res = await fetch('/api/mover', {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({ passos })
-            });
-            const data = await res.json();
-            if (data.erro) return alert(data.erro);
-            document.getElementById('footerLog').innerText = `📜 ${data.mensagem}`;
-            if (data.alerta_territorio) alert(data.alerta_territorio);
-            carregarEstado();
+            try {
+                const passos = document.getElementById('inputPassos').value;
+                const data = await apiCall('api/mover', { method: 'POST', body: JSON.stringify({ passos }) });
+                document.getElementById('footerLog').innerText = `📜 ${data.mensagem}`;
+                if (data.alerta_territorio) alert(data.alerta_territorio);
+                await carregarEstado();
+            } catch (e) { alert(e.message); }
         }
 
         function rolarTesteDes() {
@@ -1082,10 +1098,11 @@ HTML_TEMPLATE = """
         }
 
         async function passarVezExploracao() {
-            const res = await fetch('/api/passar_vez', { method: 'POST' });
-            const data = await res.json();
-            document.getElementById('footerLog').innerText = `📜 ${data.mensagem}`;
-            carregarEstado();
+            try {
+                const data = await apiCall('api/passar_vez', { method: 'POST' });
+                document.getElementById('footerLog').innerText = `📜 ${data.mensagem}`;
+                await carregarEstado();
+            } catch (e) { alert(e.message); }
         }
 
         // --- NOVA PARTIDA ---
@@ -1111,24 +1128,21 @@ HTML_TEMPLATE = """
         }
 
         async function confirmarNovaPartida() {
-            const qtd = parseInt(document.getElementById('selQtdJogadores').value);
-            const jogadores = [];
-            for (let i = 1; i <= qtd; i++) {
-                jogadores.push({
-                    nome: document.getElementById(`jogNome_${i}`).value,
-                    des: document.getElementById(`jogDes_${i}`).value
-                });
-            }
-            const res = await fetch('/api/nova_partida', {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({ jogadores })
-            });
-            const data = await res.json();
-            if (data.erro) return alert(data.erro);
-            fecharModal('modalNovaPartida');
-            await carregarEstado();
-            entrarNaMesa();
-            if (data.alerta_territorio) alert(data.alerta_territorio);
+            try {
+                const qtd = parseInt(document.getElementById('selQtdJogadores').value);
+                const jogadores = [];
+                for (let i = 1; i <= qtd; i++) {
+                    jogadores.push({
+                        nome: document.getElementById(`jogNome_${i}`).value,
+                        des: document.getElementById(`jogDes_${i}`).value
+                    });
+                }
+                const data = await apiCall('api/nova_partida', { method: 'POST', body: JSON.stringify({ jogadores }) });
+                fecharModal('modalNovaPartida');
+                await carregarEstado();
+                entrarNaMesa();
+                if (data.alerta_territorio) alert(data.alerta_territorio);
+            } catch (e) { alert(e.message); }
         }
 
         // --- EVOLUÇÃO ---
@@ -1138,7 +1152,7 @@ HTML_TEMPLATE = """
             document.getElementById('inpDesEvolucao').value = j.des;
 
             const sel = document.getElementById('selClasseEvolucao');
-            const classes = Object.keys(estadoGlobal.banco.classes);
+            const classes = Object.keys(estadoGlobal.banco.classes || {});
             sel.innerHTML = classes.length
                 ? classes.map(c => `<option value="${c}">${c}</option>`).join('')
                 : '<option value="">Nenhuma classe cadastrada</option>';
@@ -1147,20 +1161,17 @@ HTML_TEMPLATE = """
         }
 
         async function evoluir(acao) {
-            const payload = { acao };
-            if (acao === 'classe') payload.classe = document.getElementById('selClasseEvolucao').value;
-            if (acao === 'montaria') payload.movimento_max = document.getElementById('inpMovEvolucao').value;
-            if (acao === 'des') payload.des = document.getElementById('inpDesEvolucao').value;
+            try {
+                const payload = { acao };
+                if (acao === 'classe') payload.classe = document.getElementById('selClasseEvolucao').value;
+                if (acao === 'montaria') payload.movimento_max = document.getElementById('inpMovEvolucao').value;
+                if (acao === 'des') payload.des = document.getElementById('inpDesEvolucao').value;
 
-            const res = await fetch('/api/evoluir', {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(payload)
-            });
-            const data = await res.json();
-            if (data.erro) return alert(data.erro);
-            document.getElementById('footerLog').innerText = `📜 ${data.mensagem}`;
-            fecharModal('modalEvolucao');
-            carregarEstado();
+                const data = await apiCall('api/evoluir', { method: 'POST', body: JSON.stringify(payload) });
+                document.getElementById('footerLog').innerText = `📜 ${data.mensagem}`;
+                fecharModal('modalEvolucao');
+                await carregarEstado();
+            } catch (e) { alert(e.message); }
         }
 
         // --- CONFIGURAR COMBATE ---
@@ -1183,7 +1194,7 @@ HTML_TEMPLATE = """
 
         function atualizarSelectInimigos() {
             const cat = document.getElementById('selCatInimigo').value;
-            const nomes = Object.keys(estadoGlobal.banco.inimigos[cat] || {});
+            const nomes = Object.keys((estadoGlobal.banco.inimigos && estadoGlobal.banco.inimigos[cat]) || {});
             document.getElementById('selNomeInimigo').innerHTML = nomes.length
                 ? nomes.map(n => `<option value="${n}">${n}</option>`).join('')
                 : '<option value="">(Vazio - Cadastre no Grimório)</option>';
@@ -1220,22 +1231,22 @@ HTML_TEMPLATE = """
         }
 
         async function confirmarInicioCombate() {
-            const jogadores = Array.from(document.querySelectorAll('.chk-jog-comb:checked')).map(cb => parseInt(cb.value));
-            const dados_manuais = {};
-            if (document.getElementById('chkIniciativaManual').checked) {
-                document.querySelectorAll('.inp-inic-manual').forEach(inp => {
-                    dados_manuais[inp.dataset.id] = inp.value;
-                });
-            }
+            try {
+                const jogadores = Array.from(document.querySelectorAll('.chk-jog-comb:checked')).map(cb => parseInt(cb.value));
+                const dados_manuais = {};
+                if (document.getElementById('chkIniciativaManual').checked) {
+                    document.querySelectorAll('.inp-inic-manual').forEach(inp => {
+                        dados_manuais[inp.dataset.id] = inp.value;
+                    });
+                }
 
-            const res = await fetch('/api/iniciar_combate', {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({ jogadores, inimigos: inimigosCombateTemp, dados_manuais })
-            });
-            const data = await res.json();
-            if (data.erro) return alert(data.erro);
-            fecharModal('modalCombate');
-            carregarEstado();
+                await apiCall('api/iniciar_combate', {
+                    method: 'POST',
+                    body: JSON.stringify({ jogadores, inimigos: inimigosCombateTemp, dados_manuais })
+                });
+                fecharModal('modalCombate');
+                await carregarEstado();
+            } catch (e) { alert(e.message); }
         }
 
         // --- ARENA DE COMBATE ---
@@ -1243,8 +1254,8 @@ HTML_TEMPLATE = """
             const { partida } = estadoGlobal;
             const comb = partida.combate_ativo;
             const cAtual = estadoGlobal.combatente_atual;
-            const ficha = estadoGlobal.ficha_atual;
-            const cds = estadoGlobal.cds_atual;
+            const ficha = estadoGlobal.ficha_atual || {};
+            const cds = estadoGlobal.cds_atual || {};
 
             if (!comb || !cAtual) return;
 
@@ -1266,7 +1277,6 @@ HTML_TEMPLATE = """
                 lblCd.style.color = "#81c784";
             }
 
-            // Box Turno Extra
             const boxExtra = document.getElementById('boxTurnoExtra');
             if (comb.fase === 'turno_extra' && comb.aguardando_escolha_extra) {
                 boxExtra.classList.remove('hidden');
@@ -1274,7 +1284,6 @@ HTML_TEMPLATE = """
                 boxExtra.classList.add('hidden');
             }
 
-            // Ranking Lateral
             document.getElementById('listaRankingComb').innerHTML = comb.ranking.map((c, i) => `
                 <div class="card ${c.id === cAtual.id ? 'ativo' : ''} ${!c.ativo ? 'fora' : ''}">
                     <div class="cinzel" style="font-weight:bold; color:${c.id === cAtual.id ? 'var(--ouro-brilho)' : 'var(--ouro-texto)'};">
@@ -1286,14 +1295,12 @@ HTML_TEMPLATE = """
                 </div>
             `).join('');
 
-            // Passivas
             const passivas = Object.entries(ficha).filter(([_, d]) => d.tipo === 'passiva' && d.vinculo === tipoTurno);
             document.getElementById('boxPassivasComb').innerHTML = `
                 <strong style="color:var(--ouro-brilho);">✡️ PASSIVAS ATIVAS (${simb}):</strong><br>
                 ${passivas.length ? passivas.map(([n, d]) => `• <b>${n}</b>: ${d.desc}`).join('<br>') : '<span style="color:var(--texto-cinza);">Nenhuma passiva vinculada a esta janela.</span>'}
             `;
 
-            // Habilidades da Janela
             const habsJanela = Object.entries(ficha).filter(([_, d]) => d.tipo === tipoTurno);
             document.getElementById('listaHabsComb').innerHTML = habsJanela.length ? habsJanela.map(([hNome, hDados]) => {
                 const cdVal = cds[hNome] || 0;
@@ -1310,21 +1317,17 @@ HTML_TEMPLATE = """
                 `;
             }).join('') : `<p style="color:var(--texto-cinza); text-align:center; padding:20px;">Nenhuma habilidade cadastrada para ${nomeFase}.</p>`;
 
-            // Logs
             const divLog = document.getElementById('logCombate');
             divLog.innerHTML = comb.logs.map(l => `<div style="margin-bottom:8px;">• ${l}</div>`).join('');
             divLog.scrollTop = divLog.scrollHeight;
         }
 
         async function acaoCombate(acao, extra = {}) {
-            const res = await fetch('/api/combate/acao', {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({ acao, ...extra })
-            });
-            const data = await res.json();
-            if (data.erro) return alert(data.erro);
-            if (data.alerta_fim) alert(data.alerta_fim);
-            carregarEstado();
+            try {
+                const data = await apiCall('api/combate/acao', { method: 'POST', body: JSON.stringify({ acao, ...extra }) });
+                if (data.alerta_fim) alert(data.alerta_fim);
+                await carregarEstado();
+            } catch (e) { alert(e.message); }
         }
 
         // --- CADASTRO ---
@@ -1367,48 +1370,45 @@ HTML_TEMPLATE = """
         }
 
         async function salvarCadastro(tipo) {
-            let payload = { tipo };
-            if (tipo === 'classe') {
-                payload.nome = document.getElementById('cadClasseNome').value;
-                payload.habilidades = habsTempClasse;
-            } else if (tipo === 'inimigo') {
-                payload.categoria = document.getElementById('cadIniCat').value;
-                payload.nome = document.getElementById('cadIniNome').value;
-                payload.des = document.getElementById('cadIniDes').value;
-                payload.habilidades = habsTempInimigo;
-            } else if (tipo === 'territorio') {
-                payload.tid = document.getElementById('cadTerrId').value;
-                payload.nome = document.getElementById('cadTerrNome').value;
-                payload.total_casas = document.getElementById('cadTerrTotal').value;
-                payload.regra = document.getElementById('cadTerrRegra').value;
-                payload.casa_num = document.getElementById('cadCasaNum').value;
-                payload.casa_desc = document.getElementById('cadCasaDesc').value;
-            }
+            try {
+                let payload = { tipo };
+                if (tipo === 'classe') {
+                    payload.nome = document.getElementById('cadClasseNome').value;
+                    payload.habilidades = habsTempClasse;
+                } else if (tipo === 'inimigo') {
+                    payload.categoria = document.getElementById('cadIniCat').value;
+                    payload.nome = document.getElementById('cadIniNome').value;
+                    payload.des = document.getElementById('cadIniDes').value;
+                    payload.habilidades = habsTempInimigo;
+                } else if (tipo === 'territorio') {
+                    payload.tid = document.getElementById('cadTerrId').value;
+                    payload.nome = document.getElementById('cadTerrNome').value;
+                    payload.total_casas = document.getElementById('cadTerrTotal').value;
+                    payload.regra = document.getElementById('cadTerrRegra').value;
+                    payload.casa_num = document.getElementById('cadCasaNum').value;
+                    payload.casa_desc = document.getElementById('cadCasaDesc').value;
+                }
 
-            const res = await fetch('/api/cadastro', {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(payload)
-            });
-            const data = await res.json();
-            if (data.erro) return alert(data.erro);
-            alert(data.mensagem);
-            if (tipo === 'classe') { habsTempClasse = {}; document.getElementById('listaHabsTempClasse').innerHTML = ''; }
-            if (tipo === 'inimigo') { habsTempInimigo = {}; document.getElementById('listaHabsTempInimigo').innerHTML = ''; }
-            carregarEstado();
+                const data = await apiCall('api/cadastro', { method: 'POST', body: JSON.stringify(payload) });
+                alert(data.mensagem);
+                if (tipo === 'classe') { habsTempClasse = {}; document.getElementById('listaHabsTempClasse').innerHTML = ''; }
+                if (tipo === 'inimigo') { habsTempInimigo = {}; document.getElementById('listaHabsTempInimigo').innerHTML = ''; }
+                await carregarEstado();
+            } catch (e) { alert(e.message); }
         }
 
         function atualizarResumoBanco() {
             const { banco } = estadoGlobal;
             let txt = "=== CLASSES ===\n";
-            for (const [c, d] of Object.entries(banco.classes)) {
-                txt += `• ${c}: ${Object.keys(d.habilidades).join(', ') || 'Sem habilidades'}\n`;
+            for (const [c, d] of Object.entries(banco.classes || {})) {
+                txt += `• ${c}: ${Object.keys(d.habilidades || {}).join(', ') || 'Sem habilidades'}\n`;
             }
             txt += "\n=== INIMIGOS ===\n";
-            for (const [cat, lista] of Object.entries(banco.inimigos)) {
+            for (const [cat, lista] of Object.entries(banco.inimigos || {})) {
                 txt += `[${cat.toUpperCase()}]: ${Object.keys(lista).join(', ') || 'Nenhum'}\n`;
             }
             txt += "\n=== TERRITÓRIOS ===\n";
-            for (const [tid, t] of Object.entries(banco.territorios)) {
+            for (const [tid, t] of Object.entries(banco.territorios || {})) {
                 txt += `• T${tid}: ${t.nome} (${t.total_casas} casas) | Regra: ${t.regra_entrada}\n`;
             }
             document.getElementById('txtResumoBanco').innerText = txt;
