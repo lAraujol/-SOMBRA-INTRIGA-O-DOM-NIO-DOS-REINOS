@@ -1,6 +1,36 @@
 import random
 from dados import banco, partida, salvar_partida
 
+ATRIBUTOS_TESTE = [
+    ("forca", "Força (FOR)"),
+    ("int", "Inteligência (INT)"),
+    ("fe", "Fé (FÉ)"),
+    ("des", "Destreza (DES)"),
+    ("defesa", "Defesa (DEF)")
+]
+
+def normalizar_atributos(entidade_dados):
+    """Garante compatibilidade com fichas antigas que só tinham 'des'."""
+    atrs_existentes = entidade_dados.get("atributos", {})
+    des_fallback = entidade_dados.get("des", 0)
+    hp_padrao = entidade_dados.get("hp_max", atrs_existentes.get("hp", 20))
+    return {
+        "hp": int(atrs_existentes.get("hp", hp_padrao)),
+        "forca": int(atrs_existentes.get("forca", 0)),
+        "int": int(atrs_existentes.get("int", 0)),
+        "fe": int(atrs_existentes.get("fe", 0)),
+        "des": int(atrs_existentes.get("des", des_fallback)),
+        "defesa": int(atrs_existentes.get("defesa", 0))
+    }
+
+def formatar_barra_atributos(combatente):
+    a = combatente["atributos"]
+    return (
+        f"❤️ HP: {combatente['hp_atual']}/{combatente['hp_max']} | "
+        f"⚔️ FOR: {a['forca']:+d} | 📖 INT: {a['int']:+d} | "
+        f"✨ FÉ: {a['fe']:+d} | 🏹 DES: {a['des']:+d} | 🛡️ DEF: {a['defesa']:+d}"
+    )
+
 def obter_ficha_habilidades(combatente):
     if combatente["is_jogador"]:
         j = partida["jogadores"][combatente["jogador_idx"]]
@@ -36,18 +66,79 @@ def limpar_cds_combate_fim_batalha():
                 j["cooldowns"][h] = 0
         j["barra_turno"] = 0
 
+def sincronizar_hp_jogador(combatente):
+    if combatente["is_jogador"]:
+        j = partida["jogadores"][combatente["jogador_idx"]]
+        j["hp_atual"] = combatente["hp_atual"]
+        j["hp_max"] = combatente["hp_max"]
+
+def gerenciar_hp_batalha(ranking):
+    ativos = [c for c in ranking if c["ativo"]]
+    if not ativos:
+        return
+
+    print("\n🩸 AJUSTE DE VIDA (HP) EM COMBATE:")
+    for idx, c in enumerate(ativos, 1):
+        print(f"  [{idx}] {c['nome']} -> HP: {c['hp_atual']}/{c['hp_max']} (DEF: {c['atributos']['defesa']:+d})")
+
+    try:
+        esc = int(input("Escolha o número do alvo (0 para cancelar): ")) - 1
+        if esc == -1 or not (0 <= esc < len(ativos)):
+            return
+        alvo = ativos[esc]
+        alteracao = int(input(f"Digite o valor para {alvo['nome']} (negativo = dano, ex: -8 | positivo = cura, ex: 5): "))
+    except ValueError:
+        print("⚠️ Valor inválido.")
+        return
+
+    alvo["hp_atual"] = max(0, min(alvo["hp_max"], alvo["hp_atual"] + alteracao))
+    sincronizar_hp_jogador(alvo)
+
+    tipo_evt = "sofreu dano" if alteracao < 0 else "recuperou HP"
+    print(f"💥 {alvo['nome']} {tipo_evt} ({alteracao:+d})! HP Atual: {alvo['hp_atual']}/{alvo['hp_max']}")
+
+    if alvo["hp_atual"] == 0:
+        print(f"💀 O HP de {alvo['nome']} chegou a 0! Deseja removê-lo do combate agora? [s/n]")
+        if input("> ").strip().lower() == "s":
+            alvo["ativo"] = False
+            print(f"⚰️ {alvo['nome']} foi removido do combate!")
+
+    salvar_partida()
+
+def rolar_teste_atributo_combate(combatente):
+    a = combatente["atributos"]
+    print(f"\n🎲 ROLAGEM DE ATRIBUTO PARA {combatente['nome'].upper()}:")
+    for idx, (chave, rotulo) in enumerate(ATRIBUTOS_TESTE, 1):
+        print(f"  [{idx}] {rotulo}: {a[chave]:+d}")
+
+    try:
+        esc = int(input("Escolha o atributo (1 a 5): ")) - 1
+        if not (0 <= esc < len(ATRIBUTOS_TESTE)):
+            print("⚠️ Opção inválida.")
+            return
+    except ValueError:
+        print("⚠️ Digite um número.")
+        return
+
+    chave, rotulo = ATRIBUTOS_TESTE[esc]
+    mod = a[chave]
+    dado = random.randint(1, 20)
+    print(f"🎯 Resultado: {dado} (1d20) + {mod:+d} ({rotulo}) = {dado + mod}")
+
 def configurar_novo_combate(jogador_inicial):
-    print("\n" + "="*55)
+    print("\n" + "="*65)
     print("⚔️  CONFIGURAÇÃO DE COMBATE (INICIATIVA E PARTICIPANTES)")
-    print("="*55)
+    print("="*65)
 
     participantes_jogadores = []
     print("Jogadores na mesa:")
     for idx, j in enumerate(partida["jogadores"]):
         marca = " (Atual)" if j["nome"] == jogador_inicial["nome"] else ""
-        print(f"  [{idx + 1}] {j['nome']} (DES: {j['des']}){marca}")
+        atrs = normalizar_atributos(j)
+        hp_atual = j.get("hp_atual", atrs["hp"])
+        print(f"  [{idx + 1}] {j['nome']} | HP: {hp_atual}/{atrs['hp']} | DES: {atrs['des']:+d} | DEF: {atrs['defesa']:+d}{marca}")
 
-    escolha_j = input("Digite os números dos jogadores que entrarão no combate separados por vírgula (ex: 1 ou 1,2): ").strip()
+    escolha_j = input("\nDigite os números dos jogadores que entrarão no combate separados por vírgula (ex: 1 ou 1,2): ").strip()
     indices_escolhidos = set()
     for parte in escolha_j.split(","):
         if parte.strip().isdigit():
@@ -61,12 +152,19 @@ def configurar_novo_combate(jogador_inicial):
     for idx in sorted(indices_escolhidos):
         j = partida["jogadores"][idx]
         j["barra_turno"] = 0
+        atrs = normalizar_atributos(j)
+        hp_max = j.get("hp_max", atrs["hp"])
+        hp_atual = j.get("hp_atual", hp_max)
+
         participantes_jogadores.append({
             "id": f"J_{idx}",
             "nome": j["nome"],
             "is_jogador": True,
             "jogador_idx": idx,
-            "des": j["des"],
+            "hp_max": hp_max,
+            "hp_atual": hp_atual,
+            "atributos": atrs,
+            "des": atrs["des"],
             "barra_turno": 0,
             "ativo": True
         })
@@ -95,6 +193,7 @@ def configurar_novo_combate(jogador_inicial):
             continue
 
         dados_ini = banco["inimigos"][cat][nome_ini]
+        atrs_ini = normalizar_atributos(dados_ini)
         cds_ini = {
             h_nome: 0 for h_nome, h_dados in dados_ini["habilidades"].items()
             if h_dados["tipo"] != "passiva"
@@ -106,13 +205,16 @@ def configurar_novo_combate(jogador_inicial):
             "nome_base": nome_ini,
             "categoria": cat,
             "is_jogador": False,
-            "des": dados_ini.get("des", 0),
+            "hp_max": atrs_ini["hp"],
+            "hp_atual": atrs_ini["hp"],
+            "atributos": atrs_ini,
+            "des": atrs_ini["des"],
             "cooldowns": cds_ini,
             "barra_turno": 0,
             "ativo": True
         })
         contador_ini += 1
-        print(f"👹 '{apelido}' adicionado ao combate!")
+        print(f"👹 '{apelido}' adicionado! ({formatar_barra_atributos(participantes_inimigos[-1])})")
 
     todos = participantes_jogadores + participantes_inimigos
     print("\n🎲 ROLAGEM DE INICIATIVA (1d20 + DES):")
@@ -132,13 +234,13 @@ def configurar_novo_combate(jogador_inicial):
         total = dado + c["des"]
         c["iniciativa_total"] = total
         c["iniciativa_dado"] = dado
-        print(f"  • {c['nome']}: {dado} (1d20) + {c['des']} (DES) = {total}")
+        print(f"  • {c['nome']}: {dado} (1d20) + {c['des']:+d} (DES) = {total}")
 
     ranking = sorted(todos, key=lambda x: (x["iniciativa_total"], x["des"], x["iniciativa_dado"]), reverse=True)
 
     print("\n🏆 RANKING DE INICIATIVA:")
     for pos, c in enumerate(ranking, 1):
-        print(f"  {pos}º - {c['nome']} (Iniciativa: {c['iniciativa_total']})")
+        print(f"  {pos}º - {c['nome']} (Inic: {c['iniciativa_total']}) | {formatar_barra_atributos(c)}")
 
     partida["combate_ativo"] = {
         "rodada": 1,
@@ -151,6 +253,12 @@ def configurar_novo_combate(jogador_inicial):
     executar_loop_combate()
 
 def executar_turno_individual(combatente, tipo_turno, is_extra=False):
+    # Garante compatibilidade caso carregue um save antigo no meio do combate
+    if "atributos" not in combatente:
+        combatente["atributos"] = normalizar_atributos(combatente)
+    combatente.setdefault("hp_max", combatente["atributos"]["hp"])
+    combatente.setdefault("hp_atual", combatente["hp_max"])
+
     ficha = obter_ficha_habilidades(combatente)
     cds = obter_cds_combatente(combatente)
     simbolo = "✴️" if tipo_turno == "principal" else "✳️"
@@ -160,10 +268,14 @@ def executar_turno_individual(combatente, tipo_turno, is_extra=False):
     cd_global_usado = False
 
     while True:
-        print("\n" + "-"*55)
+        if not combatente["ativo"]:
+            return "proximo"
+
+        print("\n" + "-"*65)
         print(f"⚔️  RODADA {partida['combate_ativo']['rodada']} | {simbolo} {nome_fase}{tag_extra}")
         print(f"👉 VEZ DE: {combatente['nome'].upper()} | Barra de Turno: {combatente['barra_turno']}%")
-        print("-"*55)
+        print(f"📊 {formatar_barra_atributos(combatente)}")
+        print("-"*65)
 
         passivas_ativas = [
             (h_nome, h_dados) for h_nome, h_dados in ficha.items()
@@ -199,7 +311,9 @@ def executar_turno_individual(combatente, tipo_turno, is_extra=False):
         print("\nAções:")
         print("  [1] Ativar uma Habilidade")
         print(f"  [2] Finalizar {nome_fase} (Passar a vez)")
-        print("  [3] Remover Combatente da Batalha (Derrotado / Fugiu)")
+        print("  [3] Aplicar Dano / Cura (Alterar HP)")
+        print("  [4] Rolar Teste de Atributo (FOR, INT, FÉ, DES, DEF)")
+        print("  [5] Remover Combatente da Batalha (Derrotado / Fugiu)")
         print("  [9] Encerrar Todo o Combate")
 
         op = input("> ").strip()
@@ -234,6 +348,8 @@ def executar_turno_individual(combatente, tipo_turno, is_extra=False):
                 else:
                     cds[h_nome] = h_dados["cd"]
                     print(f"🔥 {combatente['nome']} ativou {simbolo} {h_nome}! (CD definido para {h_dados['cd']})")
+                if h_dados.get("desc"):
+                    print(f"   📜 Efeito: {h_dados['desc']}")
                 cd_global_usado = True
                 salvar_partida()
 
@@ -241,6 +357,12 @@ def executar_turno_individual(combatente, tipo_turno, is_extra=False):
             return "proximo"
 
         elif op == "3":
+            gerenciar_hp_batalha(partida["combate_ativo"]["ranking"])
+
+        elif op == "4":
+            rolar_teste_atributo_combate(combatente)
+
+        elif op == "5":
             combatente["ativo"] = False
             print(f"💀 {combatente['nome']} saiu do combate!")
             salvar_partida()
@@ -297,7 +419,7 @@ def executar_loop_combate():
                 combate["indice_turno"] += 1
                 salvar_partida()
 
-            print("\n" + "="*55)
+            print("\n" + "="*65)
             print("⚡ FIM DA FASE SECUNDÁRIA -> INCREMENTO DA BARRA DE TURNO (+5%)")
             fila_extra = []
             for c in ranking:
@@ -305,7 +427,7 @@ def executar_loop_combate():
                     c["barra_turno"] = min(100, c["barra_turno"] + 5)
                     if c["is_jogador"]:
                         partida["jogadores"][c["jogador_idx"]]["barra_turno"] = c["barra_turno"]
-                    print(f"  • {c['nome']}: Barra de Turno = {c['barra_turno']}%")
+                    print(f"  • {c['nome']}: Barra de Turno = {c['barra_turno']}% | HP: {c.get('hp_atual', 0)}/{c.get('hp_max', 0)}")
                     if c["barra_turno"] >= 100:
                         fila_extra.append(c["id"])
 
@@ -344,12 +466,12 @@ def executar_loop_combate():
                 combate["fila_turno_extra"].pop(0)
                 salvar_partida()
 
-            print("\n" + "#"*55)
+            print("\n" + "#"*65)
             print(f"🔄 FIM DA RODADA GERAL {combate['rodada']} -> REDUZINDO COOLDOWNS EM 1 TURNO")
-            print("#"*55)
+            print("#"*65)
             for c in ranking:
                 if c["ativo"]:
-                    reduzir_cds_combatente(c, filtro_tipo=None)
+                    reduzir_cds_combate(c, filtro_tipo=None)
 
             combate["rodada"] += 1
             combate["fase"] = "principal"
