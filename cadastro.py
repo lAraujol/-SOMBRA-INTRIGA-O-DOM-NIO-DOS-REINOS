@@ -92,6 +92,8 @@ def menu_cadastro():
             salvar_banco()
             print(f"✅ Classe '{nome_classe}' salva com sucesso!")
 
+       # Substitua o trecho da opção "2" e "4" dentro de menu_cadastro() em cadastro.py:
+
         elif op == "2":
             print("\nTipo de Carta: [1] Monstro Comum | [2] Chefe de Território | [3] Boss Final")
             tipo_op = input("Escolha: ").strip()
@@ -101,19 +103,29 @@ def menu_cadastro():
                 continue
 
             nome_inimigo = input("Nome do Inimigo (como na carta): ").strip()
-            try:
-                des_padrao = int(input("Modificador de Destreza (DES) padrão deste inimigo (ex: 2): "))
-            except ValueError:
-                des_padrao = 0
+            atributos_ini = {}
+            for chave, rotulo, padrao in [
+                ("hp", "Vida (HP)", 30),
+                ("forca", "Força (FOR)", 0),
+                ("int", "Inteligência (INT)", 0),
+                ("fe", "Fé (FÉ)", 0),
+                ("des", "Destreza (DES)", 0),
+                ("defesa", "Defesa (DEF)", 0)
+            ]:
+                try:
+                    val = input(f"  {rotulo} (padrão {padrao}): ").strip()
+                    atributos_ini[chave] = int(val) if val else padrao
+                except ValueError:
+                    atributos_ini[chave] = padrao
 
             habs = cadastrar_lista_habilidades(nome_inimigo)
             banco["inimigos"][categoria][nome_inimigo] = {
-                "des": des_padrao,
+                "atributos": atributos_ini,
+                "des": atributos_ini["des"],
                 "habilidades": habs
             }
             salvar_banco()
             print(f"✅ Inimigo '{nome_inimigo}' salvo em '{categoria}'!")
-
         elif op == "3":
             t_id = input("Número do Território (1 a 12): ").strip()
             if not t_id.isdigit() or not (1 <= int(t_id) <= 12):
@@ -152,22 +164,38 @@ def menu_cadastro():
             salvar_banco()
             print(f"✅ Território {t_id} ({nome_t}) salvo com {qtd_casas} casas!")
 
-        elif op == "4":
-            print("\n--- CLASSES ---")
-            for c, dados in banco["classes"].items():
-                print(f"• {c}:")
-                for h_nome, h_dados in dados["habilidades"].items():
-                    print(f"    {formatar_tag_hab(h_nome, h_dados)}")
-            print("\n--- INIMIGOS ---")
-            for cat, lista in banco["inimigos"].items():
-                print(f"[{cat.upper()}]:")
-                for ini_nome, ini_dados in lista.items():
-                    print(f"  • {ini_nome} (DES: {ini_dados.get('des', 0)})")
-                    for h_nome, h_dados in ini_dados["habilidades"].items():
-                        print(f"      {formatar_tag_hab(h_nome, h_dados)}")
-            print("\n--- TERRITÓRIOS ---")
-            for tid, t in sorted(banco["territorios"].items(), key=lambda x: int(x[0])):
-                print(f"• Território {tid}: {t['nome']} ({t['total_casas']} casas) | Regra: {t['regra_entrada']}")
+        elif op == "4"
+        
+            print("\nTipo de Carta: [1] Monstro Comum | [2] Chefe de Território | [3] Boss Final")
+            tipo_op = input("Escolha: ").strip()
+            categoria = {"1": "comuns", "2": "chefes", "3": "boss_final"}.get(tipo_op)
+            if not categoria:
+                print("⚠️ Opção inválida.")
+                continue
 
+            nome_inimigo = input("Nome do Inimigo (como na carta): ").strip()
+            atributos_ini = {}
+            for chave, rotulo, padrao in [
+                ("hp", "Vida (HP)", 30),
+                ("forca", "Força (FOR)", 0),
+                ("int", "Inteligência (INT)", 0),
+                ("fe", "Fé (FÉ)", 0),
+                ("des", "Destreza (DES)", 0),
+                ("defesa", "Defesa (DEF)", 0)
+            ]:
+                try:
+                    val = input(f"  {rotulo} (padrão {padrao}): ").strip()
+                    atributos_ini[chave] = int(val) if val else padrao
+                except ValueError:
+                    atributos_ini[chave] = padrao
+
+            habs = cadastrar_lista_habilidades(nome_inimigo)
+            banco["inimigos"][categoria][nome_inimigo] = {
+                "atributos": atributos_ini,
+                "des": atributos_ini["des"],
+                "habilidades": habs
+            }
+            salvar_banco()
+            print(f"✅ Inimigo '{nome_inimigo}' salvo em '{categoria}'!")
         elif op == "0":
             break
