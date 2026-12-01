@@ -1,5 +1,15 @@
+import random
 from dados import banco, partida, salvar_partida
 from combate import configurar_novo_combate, executar_loop_combate
+
+ATRIBUTOS_LISTA = [
+    ("hp", "Vida (HP)"),
+    ("forca", "Força (FOR)"),
+    ("int", "Inteligência (INT)"),
+    ("fe", "Fé (FÉ)"),
+    ("des", "Destreza (DES)"),
+    ("defesa", "Defesa (DEF)")
+]
 
 def exibir_regra_territorio(t_id):
     t = banco["territorios"].get(str(t_id))
@@ -23,15 +33,23 @@ def iniciar_nova_partida():
 
     jogadores = []
     for i in range(1, qtd + 1):
-        nome = input(f"Nome do Jogador {i}: ").strip() or f"Jogador {i}"
-        try:
-            des = int(input(f"Destreza (DES) de {nome} (para rolagens de iniciativa): "))
-        except ValueError:
-            des = 0
+        nome = input(f"\nNome do Jogador {i}: ").strip() or f"Jogador {i}"
+        atributos = {}
+        print(f"Preencha os 6 atributos de {nome}:")
+        for chave, rotulo in ATRIBUTOS_LISTA:
+            padrao = 20 if chave == "hp" else 0
+            try:
+                val = input(f"  {rotulo} (padrão {padrao}): ").strip()
+                atributos[chave] = int(val) if val else padrao
+            except ValueError:
+                atributos[chave] = padrao
 
         jogadores.append({
             "nome": nome,
-            "des": des,
+            "hp_max": atributos["hp"],
+            "hp_atual": atributos["hp"],
+            "atributos": atributos,
+            "des": atributos["des"],  # Mantido para retrocompatibilidade
             "nivel": 1,
             "classe": None,
             "movimento_max": 2,
@@ -107,7 +125,8 @@ def mover_jogador(jogador):
 def evoluir_nivel_ou_montaria(jogador):
     print("\n1. Subir Nível (Ao atingir Nível 2, escolhe a Classe)")
     print("2. Equipar / Melhorar Montaria (Aumenta movimentação até 6 casas)")
-    print("3. Atualizar Destreza (DES) do Jogador")
+    print("3. Atualizar Atributos (HP, FOR, INT, FÉ, DES, DEF)")
+    print("4. Rolar Teste de Atributo (1d20 + Atributo)")
     op = input("> ").strip()
 
     if op == "1":
@@ -139,11 +158,40 @@ def evoluir_nivel_ou_montaria(jogador):
         except ValueError:
             print("⚠️ Número inválido.")
     elif op == "3":
+        atrs = jogador.setdefault("atributos", {
+            "hp": jogador.get("hp_max", 20), "forca": 0, "int": 0,
+            "fe": 0, "des": jogador.get("des", 0), "defesa": 0
+        })
+        print("\nQual atributo deseja alterar?")
+        for idx, (chave, rotulo) in enumerate(ATRIBUTOS_LISTA, 1):
+            print(f"  [{idx}] {rotulo}: {atrs.get(chave, 0)}")
         try:
-            jogador["des"] = int(input(f"Nova Destreza (DES) para {jogador['nome']}: "))
-            print(f"✅ DES atualizada para {jogador['des']}.")
+            esc = int(input("> ")) - 1
+            if 0 <= esc < len(ATRIBUTOS_LISTA):
+                chave, rotulo = ATRIBUTOS_LISTA[esc]
+                novo_val = int(input(f"Novo valor para {rotulo}: "))
+                atrs[chave] = novo_val
+                if chave == "hp":
+                    jogador["hp_max"] = novo_val
+                    jogador["hp_atual"] = min(jogador.get("hp_atual", novo_val), novo_val)
+                elif chave == "des":
+                    jogador["des"] = novo_val
+                print(f"✅ {rotulo} atualizado para {novo_val}!")
         except ValueError:
-            print("⚠️ Número inválido.")
+            print("⚠️ Valor inválido.")
+    elif op == "4":
+        atrs = jogador.get("atributos", {})
+        for idx, (chave, rotulo) in enumerate(ATRIBUTOS_LISTA[1:], 1):  # FOR, INT, FÉ, DES, DEF
+            print(f"  [{idx}] {rotulo} ({atrs.get(chave, 0):+d})")
+        try:
+            esc = int(input("Escolha o atributo para o teste: "))
+            if 1 <= esc <= 5:
+                chave, rotulo = ATRIBUTOS_LISTA[esc]
+                mod = atrs.get(chave, 0)
+                dado = random.randint(1, 20)
+                print(f"🎲 {jogador['nome']} rolou 1d20 ({dado}) + {rotulo} ({mod:+d}) = {dado + mod}!")
+        except ValueError:
+            print("⚠️ Opção inválida.")
     salvar_partida()
 
 def jogar_partida():
@@ -157,15 +205,16 @@ def jogar_partida():
 
         idx = partida["indice_jogador_atual"]
         jogador = partida["jogadores"][idx]
+        atrs = jogador.get("atributos", {})
 
-        print("\n" + "="*55)
+        print("\n" + "="*65)
         print(f"🎲 TURNO GLOBAL: {partida['turno_global']} | VEZ DE: {jogador['nome'].upper()}")
-        print(f"📍 Local: Território {jogador['territorio_atual']} - Casa {jogador['casa_atual']}")
-        print(f"🛡️  Nível: {jogador['nivel']} | Classe: {jogador['classe'] or 'Nenhuma'} | Mov: {jogador['movimento_max']}")
-        print("="*55)
+        print(f"📍 Local: Território {jogador['territorio_atual']} - Casa {jogador['casa_atual']} | Nv: {jogador['nivel']} ({jogador['classe'] or 'Sem Classe'}) | Mov: {jogador['movimento_max']}")
+        print(f"📊 HP: {jogador.get('hp_atual', atrs.get('hp', 20))}/{jogador.get('hp_max', atrs.get('hp', 20))} | FOR: {atrs.get('forca', 0):+d} | INT: {atrs.get('int', 0):+d} | FÉ: {atrs.get('fe', 0):+d} | DES: {atrs.get('des', jogador.get('des', 0)):+d} | DEF: {atrs.get('defesa', 0):+d}")
+        print("="*65)
         print("1. Mover no Tabuleiro")
         print("2. Iniciar Combate")
-        print("3. Evoluir Nível / Montaria / Atributos")
+        print("3. Evoluir Nível / Montaria / Atributos / Rolar Teste")
         print("4. Passar Vez para o Próximo Jogador")
         print("0. Voltar ao Menu Principal (Salva Automaticamente)")
 
