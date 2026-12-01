@@ -153,9 +153,21 @@ def api_nova_partida():
 
     jogadores = []
     for idx, item in enumerate(lista):
+        hp = int(item.get("hp", 20))
+        atributos = {
+            "hp": hp,
+            "forca": int(item.get("forca", 0)),
+            "int": int(item.get("int", 0)),
+            "fe": int(item.get("fe", 0)),
+            "des": int(item.get("des", 0)),
+            "defesa": int(item.get("defesa", 0))
+        }
         jogadores.append({
             "nome": item.get("nome", "").strip() or f"Viajante {idx+1}",
-            "des": int(item.get("des", 0)),
+            "hp_max": hp,
+            "hp_atual": hp,
+            "atributos": atributos,
+            "des": atributos["des"],
             "nivel": 1,
             "classe": None,
             "movimento_max": 2,
@@ -263,9 +275,21 @@ def api_evoluir():
             msg = f"🐎 Movimentação de {jogador['nome']} atualizada para {mov} casas."
         else:
             return jsonify({"erro": "Limite permitido: 2 a 6 casas."}), 400
-    elif acao == "des":
-        jogador["des"] = int(dados.get("des", 0))
-        msg = f"✅ Destreza de {jogador['nome']} atualizada para {jogador['des']:+d}."
+    elif acao == "atributos":
+        atrs = jogador.setdefault("atributos", {
+            "hp": jogador.get("hp_max", 20), "forca": 0, "int": 0,
+            "fe": 0, "des": jogador.get("des", 0), "defesa": 0
+        })
+        for k in ["hp", "forca", "int", "fe", "des", "defesa"]:
+            if k in dados and dados[k] != "":
+                atrs[k] = int(dados[k])
+        jogador["hp_max"] = atrs["hp"]
+        if "hp_atual" in dados and dados["hp_atual"] != "":
+            jogador["hp_atual"] = max(0, min(atrs["hp"], int(dados["hp_atual"])))
+        else:
+            jogador["hp_atual"] = min(jogador.get("hp_atual", atrs["hp"]), atrs["hp"])
+        jogador["des"] = atrs["des"]
+        msg = f"✅ Atributos de {jogador['nome']} atualizados!"
     else:
         return jsonify({"erro": "Ação desconhecida."}), 400
 
@@ -286,6 +310,14 @@ def api_iniciar_combate():
     for idx in jog_indices:
         j = partida["jogadores"][idx]
         j["barra_turno"] = 0
+        atrs = j.get("atributos", {
+            "hp": j.get("hp_max", 20), "forca": 0, "int": 0,
+            "fe": 0, "des": j.get("des", 0), "defesa": 0
+        })
+        des_val = atrs.get("des", j.get("des", 0))
+        hp_max = j.get("hp_max", atrs.get("hp", 20))
+        hp_atual = j.get("hp_atual", hp_max)
+
         cid = f"J_{idx}"
         dado = int(dados_manuais[cid]) if cid in dados_manuais and dados_manuais[cid] != "" else random.randint(1, 20)
         participantes.append({
@@ -293,9 +325,12 @@ def api_iniciar_combate():
             "nome": j["nome"],
             "is_jogador": True,
             "jogador_idx": idx,
-            "des": j["des"],
+            "hp_max": hp_max,
+            "hp_atual": hp_atual,
+            "atributos": atrs,
+            "des": des_val,
             "iniciativa_dado": dado,
-            "iniciativa_total": dado + j["des"],
+            "iniciativa_total": dado + des_val,
             "barra_turno": 0,
             "ativo": True
         })
@@ -304,6 +339,13 @@ def api_iniciar_combate():
         cat = item["categoria"]
         nome_base = item["nome"]
         dados_i = banco["inimigos"][cat][nome_base]
+        atrs_i = dados_i.get("atributos", {
+            "hp": 30, "forca": 0, "int": 0, "fe": 0,
+            "des": dados_i.get("des", 0), "defesa": 0
+        })
+        des_i = atrs_i.get("des", dados_i.get("des", 0))
+        hp_i = atrs_i.get("hp", 30)
+
         cds_i = {h: 0 for h, d in dados_i["habilidades"].items() if d["tipo"] != "passiva"}
         cid = f"I_{idx_i}"
         dado = int(dados_manuais[cid]) if cid in dados_manuais and dados_manuais[cid] != "" else random.randint(1, 20)
@@ -313,9 +355,12 @@ def api_iniciar_combate():
             "nome_base": nome_base,
             "categoria": cat,
             "is_jogador": False,
-            "des": dados_i.get("des", 0),
+            "hp_max": hp_i,
+            "hp_atual": hp_i,
+            "atributos": atrs_i,
+            "des": des_i,
             "iniciativa_dado": dado,
-            "iniciativa_total": dado + dados_i.get("des", 0),
+            "iniciativa_total": dado + des_i,
             "cooldowns": cds_i,
             "barra_turno": 0,
             "ativo": True
@@ -374,6 +419,17 @@ def api_combate_acao():
             comb["logs"].append(f"🔥 {c_atual['nome']} ativou {h_nome}! (Recarga: {h_dados['cd']} rodadas)")
         comb["cd_global_usado"] = True
 
+    elif acao == "alterar_hp":
+        alvo_id = dados.get("id")
+        delta = int(dados.get("delta", 0))
+        alvo = next((x for x in comb["ranking"] if x["id"] == alvo_id), None)
+        if alvo:
+            hp_max = alvo.get("hp_max", 999)
+            alvo["hp_atual"] = max(0, min(hp_max, alvo.get("hp_atual", 0) + delta))
+            if alvo["is_jogador"]:
+                partida["jogadores"][alvo["jogador_idx"]]["hp_atual"] = alvo["hp_atual"]
+            comb["logs"].append(f"🩸 {alvo['nome']}: HP {delta:+d} (Atual: {alvo['hp_atual']}/{hp_max}).")
+
     elif acao == "passar_turno":
         if comb["fase"] == "turno_extra":
             c_atual["barra_turno"] = 0
@@ -413,7 +469,10 @@ def api_cadastro():
         nome = dados.get("nome", "").strip()
         if not nome:
             return jsonify({"erro": "Nome da classe obrigatório."}), 400
-        banco["classes"][nome] = {"habilidades": dados.get("habilidades", {})}
+        banco["classes"][nome] = {
+            "bonus_atributos": dados.get("bonus_atributos", {}),
+            "habilidades": dados.get("habilidades", {})
+        }
         msg = f"✅ Classe '{nome}' salva!"
 
     elif tipo == "inimigo":
@@ -421,8 +480,17 @@ def api_cadastro():
         nome = dados.get("nome", "").strip()
         if not nome:
             return jsonify({"erro": "Nome do inimigo obrigatório."}), 400
-        banco["inimigos"][cat][nome] = {
+        atrs_ini = {
+            "hp": int(dados.get("hp", 30)),
+            "forca": int(dados.get("forca", 0)),
+            "int": int(dados.get("int", 0)),
+            "fe": int(dados.get("fe", 0)),
             "des": int(dados.get("des", 0)),
+            "defesa": int(dados.get("defesa", 0))
+        }
+        banco["inimigos"][cat][nome] = {
+            "atributos": atrs_ini,
+            "des": atrs_ini["des"],
             "habilidades": dados.get("habilidades", {})
         }
         msg = f"✅ Inimigo '{nome}' salvo em {cat}!"
@@ -514,6 +582,7 @@ HTML_TEMPLATE = """
         .btn-sangue:hover:not(:disabled) { background: var(--sangue-vivo); color: #fff; }
         .btn-verde { background: var(--estamina-verde); color: #fff; }
         .btn-verde:hover:not(:disabled) { background: #3b7547; color: #fff; }
+        .btn-mini { padding: 2px 7px; font-size: 0.75rem; font-family: monospace; }
 
         input, select {
             background: var(--bg-abismo);
@@ -565,7 +634,7 @@ HTML_TEMPLATE = """
 
         /* Grid 3 Colunas */
         .grid-3 {
-            display: grid; grid-template-columns: 300px 1fr 330px; gap: 14px;
+            display: grid; grid-template-columns: 320px 1fr 340px; gap: 14px;
             padding: 14px; flex: 1;
         }
         @media (max-width: 1024px) { .grid-3 { grid-template-columns: 1fr; } }
@@ -576,6 +645,16 @@ HTML_TEMPLATE = """
         }
         .card.ativo { background: #262019; border-color: var(--ouro-brilho); }
         .card.fora { opacity: 0.45; }
+
+        /* Grade de Atributos */
+        .attr-strip {
+            display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px;
+            margin-top: 6px; text-align: center; font-family: monospace; font-size: 0.78rem;
+        }
+        .attr-pill {
+            background: #080706; border: 1px solid #3a2f21; padding: 3px 2px; color: var(--ouro-texto);
+        }
+        .attr-pill span { display: block; color: var(--ouro-brilho); font-weight: bold; }
 
         /* Grid do Tabuleiro */
         .casas-grid {
@@ -610,7 +689,7 @@ HTML_TEMPLATE = """
         }
         .modal-box {
             background: var(--bg-pedra); border: 1px solid var(--ouro-brilho);
-            width: 100%; max-width: 720px; max-height: 90vh; display: flex; flex-direction: column;
+            width: 100%; max-width: 740px; max-height: 90vh; display: flex; flex-direction: column;
         }
         .modal-body { padding: 20px; overflow-y: auto; flex: 1; }
         .tabs { display: flex; border-bottom: 1px solid var(--borda-ouro); background: #1b1814; }
@@ -662,11 +741,18 @@ HTML_TEMPLATE = """
                     <p id="lblTerritorioRegra" style="color:var(--texto-cinza); font-style:italic; text-align:center; margin-top:4px;"></p>
                     <div id="gridCasas" class="casas-grid"></div>
                     <div id="boxDescCasa" class="desc-box"></div>
-                    <div style="display:flex; gap:10px; align-items:center; justify-content:center; flex-wrap:wrap;">
+                    <div style="display:flex; gap:8px; align-items:center; justify-content:center; flex-wrap:wrap;">
                         <label>Passos:</label>
-                        <input type="number" id="inputPassos" value="1" min="1" max="2" style="width:65px; text-align:center;">
-                        <button class="btn-verde" onclick="moverJogador()">👣 AVANÇAR CASAS</button>
-                        <button onclick="rolarTesteDes()">🎲 Rolar 1d20 + DES</button>
+                        <input type="number" id="inputPassos" value="1" min="1" max="2" style="width:60px; text-align:center;">
+                        <button class="btn-verde" onclick="moverJogador()">👣 AVANÇAR</button>
+                        <select id="selAtributoTeste">
+                            <option value="forca">FOR</option>
+                            <option value="int">INT</option>
+                            <option value="fe">FÉ</option>
+                            <option value="des" selected>DES</option>
+                            <option value="defesa">DEF</option>
+                        </select>
+                        <button onclick="rolarTesteAtributo()">🎲 Rolar 1d20</button>
                     </div>
                 </div>
             </div>
@@ -676,7 +762,9 @@ HTML_TEMPLATE = """
                 <div class="panel-header">⚔️ FICHA & AÇÕES DE MESA</div>
                 <div class="panel-body">
                     <button class="btn-sangue" style="width:100%; padding:12px; margin-bottom:10px;" onclick="abrirModalCombate()">🔥 INICIAR COMBATE</button>
-                    <button style="width:100%; margin-bottom:15px;" onclick="abrirModalEvolucao()">⬆️ EVOLUIR NÍVEL / MONTARIA / DES</button>
+                    <button style="width:100%; margin-bottom:12px;" onclick="abrirModalEvolucao()">⬆️ EVOLUIR NÍVEL / MONTARIA / ATRIBUTOS</button>
+
+                    <div id="fichaAtributosAtual" style="margin-bottom:14px;"></div>
 
                     <div style="font-size:0.9rem; color:var(--texto-cinza);">Barra de Turno (100% = Turno Extra): <span id="lblBarraExp">0%</span></div>
                     <div class="bar-bg"><div id="fillBarraExp" class="bar-fill" style="width:0%"></div></div>
@@ -703,7 +791,7 @@ HTML_TEMPLATE = """
         <div class="grid-3">
             <!-- Esquerda: Ranking -->
             <div class="panel">
-                <div class="panel-header">🏆 ORDEM DE INICIATIVA</div>
+                <div class="panel-header">🏆 ORDEM DE INICIATIVA & HP</div>
                 <div class="panel-body" id="listaRankingComb"></div>
             </div>
 
@@ -712,6 +800,7 @@ HTML_TEMPLATE = """
                 <div class="panel-header">🔥 JANELA DE TURNO ATUAL</div>
                 <div class="panel-body">
                     <h2 id="lblVezComb" style="color:var(--ouro-brilho); text-align:center;"></h2>
+                    <div id="atributosCombatenteAtual" style="margin:8px 0;"></div>
                     <p id="lblCdGlobal" style="text-align:center; margin:6px 0 14px; font-weight:bold;"></p>
 
                     <!-- Aviso de Turno Extra 100% -->
@@ -742,7 +831,7 @@ HTML_TEMPLATE = """
 
     <!-- MODAL NOVA PARTIDA -->
     <div id="modalNovaPartida" class="modal-backdrop">
-        <div class="modal-box" style="max-width:500px;">
+        <div class="modal-box" style="max-width:620px;">
             <div class="panel-header">⚔️ CONVOCAÇÃO PARA A MESA (4 A 6 JOGADORES)</div>
             <div class="modal-body">
                 <label>Quantidade de Jogadores:</label>
@@ -762,7 +851,7 @@ HTML_TEMPLATE = """
 
     <!-- MODAL EVOLUÇÃO -->
     <div id="modalEvolucao" class="modal-backdrop">
-        <div class="modal-box" style="max-width:460px;">
+        <div class="modal-box" style="max-width:520px;">
             <div class="panel-header">⬆️ ASCENSÃO DO VIAJANTE</div>
             <div class="modal-body">
                 <button style="width:100%; margin-bottom:14px;" onclick="evoluir('nivel')">⬆️ Subir +1 Nível</button>
@@ -783,15 +872,21 @@ HTML_TEMPLATE = """
                     </div>
                 </div>
 
-                <div style="margin-bottom:14px;">
-                    <label>Destreza (DES):</label>
-                    <div style="display:flex; gap:8px; margin-top:5px;">
-                        <input type="number" id="inpDesEvolucao" value="0" style="flex:1;">
-                        <button onclick="evoluir('des')">Salvar</button>
+                <div style="margin-bottom:14px; background:#1b1814; border:1px solid var(--borda-ouro); padding:10px;">
+                    <label style="color:var(--ouro-brilho); font-weight:bold;">Editar os 6 Atributos & Vida Atual:</label>
+                    <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; margin-top:8px;">
+                        <div>HP Máx:<br><input type="number" id="inpEvoHp" style="width:100%;"></div>
+                        <div>HP Atual:<br><input type="number" id="inpEvoHpAtual" style="width:100%;"></div>
+                        <div>Força (FOR):<br><input type="number" id="inpEvoFor" style="width:100%;"></div>
+                        <div>Inteligência (INT):<br><input type="number" id="inpEvoInt" style="width:100%;"></div>
+                        <div>Fé (FÉ):<br><input type="number" id="inpEvoFe" style="width:100%;"></div>
+                        <div>Destreza (DES):<br><input type="number" id="inpEvoDes" style="width:100%;"></div>
+                        <div>Defesa (DEF):<br><input type="number" id="inpEvoDef" style="width:100%;"></div>
                     </div>
+                    <button class="btn-verde" style="width:100%; margin-top:10px;" onclick="evoluir('atributos')">Salvar Atributos</button>
                 </div>
 
-                <button style="width:100%; margin-top:10px;" onclick="fecharModal('modalEvolucao')">Fechar</button>
+                <button style="width:100%; margin-top:6px;" onclick="fecharModal('modalEvolucao')">Fechar</button>
             </div>
         </div>
     </div>
@@ -879,15 +974,27 @@ HTML_TEMPLATE = """
 
                 <!-- ABA INIMIGOS -->
                 <div id="abaInimigos" class="aba-cad hidden">
-                    <div style="display:grid; grid-template-columns:1fr 2fr 80px; gap:8px; margin-bottom:12px;">
+                    <div style="display:grid; grid-template-columns:1fr 2fr; gap:8px; margin-bottom:8px;">
                         <select id="cadIniCat">
                             <option value="comuns">Comuns</option>
                             <option value="chefes">Chefes</option>
                             <option value="boss_final">Boss Final</option>
                         </select>
                         <input type="text" id="cadIniNome" placeholder="Nome do Inimigo">
-                        <input type="number" id="cadIniDes" value="0" placeholder="DES">
                     </div>
+
+                    <div style="background:#100e0c; border:1px solid #4a3b26; padding:8px; margin-bottom:10px;">
+                        <div style="font-size:0.85rem; color:var(--ouro-brilho); margin-bottom:6px;">📊 6 Atributos do Inimigo:</div>
+                        <div style="display:grid; grid-template-columns: repeat(6, 1fr); gap:6px; text-align:center; font-size:0.8rem;">
+                            <div>HP<br><input type="number" id="cadIniHp" value="30" style="width:100%; text-align:center;"></div>
+                            <div>FOR<br><input type="number" id="cadIniFor" value="0" style="width:100%; text-align:center;"></div>
+                            <div>INT<br><input type="number" id="cadIniInt" value="0" style="width:100%; text-align:center;"></div>
+                            <div>FÉ<br><input type="number" id="cadIniFe" value="0" style="width:100%; text-align:center;"></div>
+                            <div>DES<br><input type="number" id="cadIniDes" value="0" style="width:100%; text-align:center;"></div>
+                            <div>DEF<br><input type="number" id="cadIniDef" value="0" style="width:100%; text-align:center;"></div>
+                        </div>
+                    </div>
+
                     <div style="background:#1b1814; border:1px solid var(--borda-ouro); padding:10px; margin-bottom:10px;">
                         <h4 style="color:var(--ouro-brilho); margin-bottom:8px;">Adicionar Habilidade do Inimigo</h4>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
@@ -937,7 +1044,7 @@ HTML_TEMPLATE = """
         </div>
     </div>
 
-   <script>
+    <script>
         let estadoGlobal = {
             banco: { classes: {}, inimigos: { comuns: {}, chefes: {}, boss_final: {} }, territorios: {} },
             partida: { ativa: false, turno_global: 1, indice_jogador_atual: 0, jogadores: [], combate_ativo: null }
@@ -945,6 +1052,40 @@ HTML_TEMPLATE = """
         let inimigosCombateTemp = [];
         let habsTempClasse = {};
         let habsTempInimigo = {};
+
+        function fmtMod(v) {
+            const n = parseInt(v || 0);
+            return n >= 0 ? `+${n}` : `${n}`;
+        }
+
+        function obterAtributosSeguros(entidade) {
+            const a = entidade.atributos || {};
+            const hpMax = entidade.hp_max !== undefined ? entidade.hp_max : (a.hp !== undefined ? a.hp : 20);
+            const hpAtual = entidade.hp_atual !== undefined ? entidade.hp_atual : hpMax;
+            return {
+                hp: hpMax,
+                hp_atual: hpAtual,
+                forca: a.forca || 0,
+                int: a.int || 0,
+                fe: a.fe || 0,
+                des: a.des !== undefined ? a.des : (entidade.des || 0),
+                defesa: a.defesa || 0
+            };
+        }
+
+        function renderizarGradeAtributos(entidade) {
+            const a = obterAtributosSeguros(entidade);
+            return `
+                <div class="attr-strip">
+                    <div class="attr-pill">HP<span>${a.hp_atual}/${a.hp}</span></div>
+                    <div class="attr-pill">FOR<span>${fmtMod(a.forca)}</span></div>
+                    <div class="attr-pill">INT<span>${fmtMod(a.int)}</span></div>
+                    <div class="attr-pill">FÉ<span>${fmtMod(a.fe)}</span></div>
+                    <div class="attr-pill">DES<span>${fmtMod(a.des)}</span></div>
+                    <div class="attr-pill">DEF<span>${fmtMod(a.defesa)}</span></div>
+                </div>
+            `;
+        }
 
         async function apiCall(endpoint, options = {}) {
             const url = endpoint.startsWith('/') ? endpoint.slice(1) : endpoint;
@@ -1028,6 +1169,7 @@ HTML_TEMPLATE = """
                 document.getElementById('inputPassos').value = j.movimento_max;
             }
 
+            document.getElementById('fichaAtributosAtual').innerHTML = renderizarGradeAtributos(j);
             document.getElementById('lblBarraExp').innerText = `${j.barra_turno || 0}%`;
             document.getElementById('fillBarraExp').style.width = `${j.barra_turno || 0}%`;
 
@@ -1035,11 +1177,12 @@ HTML_TEMPLATE = """
             divGrupo.innerHTML = partida.jogadores.map((jog, i) => `
                 <div class="card ${i === idx ? 'ativo' : ''}">
                     <div class="cinzel" style="color:${i === idx ? 'var(--ouro-brilho)' : 'var(--ouro-texto)'}; font-weight:bold;">
-                        ${i === idx ? '▶ ' : ''}${jog.nome} (DES ${jog.des >= 0 ? '+'+jog.des : jog.des})
+                        ${i === idx ? '▶ ' : ''}${jog.nome}
                     </div>
-                    <div style="font-size:0.9rem; color:var(--texto-cinza);">
+                    <div style="font-size:0.88rem; color:var(--texto-cinza);">
                         Nv.${jog.nivel} • ${jog.classe || 'Aprendiz'} | T${jog.territorio_atual}-C${jog.casa_atual} | Mov:${jog.movimento_max}
                     </div>
+                    ${renderizarGradeAtributos(jog)}
                 </div>
             `).join('');
 
@@ -1090,11 +1233,15 @@ HTML_TEMPLATE = """
             } catch (e) { alert(e.message); }
         }
 
-        function rolarTesteDes() {
+        function rolarTesteAtributo() {
             const j = estadoGlobal.partida.jogadores[estadoGlobal.partida.indice_jogador_atual];
+            const atrs = obterAtributosSeguros(j);
+            const chave = document.getElementById('selAtributoTeste').value;
+            const rotulos = { forca: 'FOR', int: 'INT', fe: 'FÉ', des: 'DES', defesa: 'DEF' };
+            const mod = atrs[chave] || 0;
             const d20 = Math.floor(Math.random() * 20) + 1;
-            const total = d20 + j.des;
-            document.getElementById('footerLog').innerText = `📜 🎲 ${j.nome} rolou 1d20 (${d20}) + DES (${j.des}) = ${total}!`;
+            const total = d20 + mod;
+            document.getElementById('footerLog').innerText = `📜 🎲 ${j.nome} rolou 1d20 (${d20}) + ${rotulos[chave]} (${fmtMod(mod)}) = ${total}!`;
         }
 
         async function passarVezExploracao() {
@@ -1116,11 +1263,16 @@ HTML_TEMPLATE = """
             let html = '';
             for (let i = 1; i <= qtd; i++) {
                 html += `
-                    <div style="display:flex; gap:8px; margin-bottom:8px; align-items:center;">
-                        <span style="width:85px;">Viajante ${i}:</span>
-                        <input type="text" id="jogNome_${i}" value="Viajante ${i}" style="flex:1;">
-                        <span>DES:</span>
-                        <input type="number" id="jogDes_${i}" value="0" style="width:60px; text-align:center;">
+                    <div style="background:#1b1814; border:1px solid #4a3b26; padding:10px; margin-bottom:10px;">
+                        <input type="text" id="jogNome_${i}" value="Viajante ${i}" style="width:100%; margin-bottom:8px;" placeholder="Nome do Jogador">
+                        <div style="display:grid; grid-template-columns: repeat(6, 1fr); gap:6px; text-align:center; font-size:0.8rem;">
+                            <div>HP<br><input type="number" id="jogHp_${i}" value="20" style="width:100%; text-align:center;"></div>
+                            <div>FOR<br><input type="number" id="jogFor_${i}" value="0" style="width:100%; text-align:center;"></div>
+                            <div>INT<br><input type="number" id="jogInt_${i}" value="0" style="width:100%; text-align:center;"></div>
+                            <div>FÉ<br><input type="number" id="jogFe_${i}" value="0" style="width:100%; text-align:center;"></div>
+                            <div>DES<br><input type="number" id="jogDes_${i}" value="0" style="width:100%; text-align:center;"></div>
+                            <div>DEF<br><input type="number" id="jogDef_${i}" value="0" style="width:100%; text-align:center;"></div>
+                        </div>
                     </div>
                 `;
             }
@@ -1134,7 +1286,12 @@ HTML_TEMPLATE = """
                 for (let i = 1; i <= qtd; i++) {
                     jogadores.push({
                         nome: document.getElementById(`jogNome_${i}`).value,
-                        des: document.getElementById(`jogDes_${i}`).value
+                        hp: document.getElementById(`jogHp_${i}`).value,
+                        forca: document.getElementById(`jogFor_${i}`).value,
+                        int: document.getElementById(`jogInt_${i}`).value,
+                        fe: document.getElementById(`jogFe_${i}`).value,
+                        des: document.getElementById(`jogDes_${i}`).value,
+                        defesa: document.getElementById(`jogDef_${i}`).value
                     });
                 }
                 const data = await apiCall('api/nova_partida', { method: 'POST', body: JSON.stringify({ jogadores }) });
@@ -1148,8 +1305,16 @@ HTML_TEMPLATE = """
         // --- EVOLUÇÃO ---
         function abrirModalEvolucao() {
             const j = estadoGlobal.partida.jogadores[estadoGlobal.partida.indice_jogador_atual];
+            const a = obterAtributosSeguros(j);
+
             document.getElementById('inpMovEvolucao').value = j.movimento_max;
-            document.getElementById('inpDesEvolucao').value = j.des;
+            document.getElementById('inpEvoHp').value = a.hp;
+            document.getElementById('inpEvoHpAtual').value = a.hp_atual;
+            document.getElementById('inpEvoFor').value = a.forca;
+            document.getElementById('inpEvoInt').value = a.int;
+            document.getElementById('inpEvoFe').value = a.fe;
+            document.getElementById('inpEvoDes').value = a.des;
+            document.getElementById('inpEvoDef').value = a.defesa;
 
             const sel = document.getElementById('selClasseEvolucao');
             const classes = Object.keys(estadoGlobal.banco.classes || {});
@@ -1165,7 +1330,15 @@ HTML_TEMPLATE = """
                 const payload = { acao };
                 if (acao === 'classe') payload.classe = document.getElementById('selClasseEvolucao').value;
                 if (acao === 'montaria') payload.movimento_max = document.getElementById('inpMovEvolucao').value;
-                if (acao === 'des') payload.des = document.getElementById('inpDesEvolucao').value;
+                if (acao === 'atributos') {
+                    payload.hp = document.getElementById('inpEvoHp').value;
+                    payload.hp_atual = document.getElementById('inpEvoHpAtual').value;
+                    payload.forca = document.getElementById('inpEvoFor').value;
+                    payload.int = document.getElementById('inpEvoInt').value;
+                    payload.fe = document.getElementById('inpEvoFe').value;
+                    payload.des = document.getElementById('inpEvoDes').value;
+                    payload.defesa = document.getElementById('inpEvoDef').value;
+                }
 
                 const data = await apiCall('api/evoluir', { method: 'POST', body: JSON.stringify(payload) });
                 document.getElementById('footerLog').innerText = `📜 ${data.mensagem}`;
@@ -1180,12 +1353,15 @@ HTML_TEMPLATE = """
             document.getElementById('listaInimigosEscolhidos').innerHTML = '';
             const idxAtual = estadoGlobal.partida.indice_jogador_atual;
 
-            document.getElementById('checkJogadoresComb').innerHTML = estadoGlobal.partida.jogadores.map((j, i) => `
-                <label style="display:block; margin-bottom:6px;">
-                    <input type="checkbox" class="chk-jog-comb" value="${i}" ${i === idxAtual ? 'checked' : ''} onchange="renderizarInputsIniciativa()">
-                    ${j.nome} (DES ${j.des})
-                </label>
-            `).join('');
+            document.getElementById('checkJogadoresComb').innerHTML = estadoGlobal.partida.jogadores.map((j, i) => {
+                const a = obterAtributosSeguros(j);
+                return `
+                    <label style="display:block; margin-bottom:6px;">
+                        <input type="checkbox" class="chk-jog-comb" value="${i}" ${i === idxAtual ? 'checked' : ''} onchange="renderizarInputsIniciativa()">
+                        ${j.nome} (HP ${a.hp_atual}/${a.hp} • DES ${fmtMod(a.des)})
+                    </label>
+                `;
+            }).join('');
 
             atualizarSelectInimigos();
             renderizarInputsIniciativa();
@@ -1267,6 +1443,7 @@ HTML_TEMPLATE = """
             document.getElementById('lblRodadaComb').innerText = `RODADA ${comb.rodada}`;
             document.getElementById('lblFaseComb').innerText = `${simb} ${nomeFase}${extraTag}`;
             document.getElementById('lblVezComb').innerText = `👉 VEZ DE: ${cAtual.nome.toUpperCase()}`;
+            document.getElementById('atributosCombatenteAtual').innerHTML = renderizarGradeAtributos(cAtual);
 
             const lblCd = document.getElementById('lblCdGlobal');
             if (comb.cd_global_usado) {
@@ -1286,12 +1463,19 @@ HTML_TEMPLATE = """
 
             document.getElementById('listaRankingComb').innerHTML = comb.ranking.map((c, i) => `
                 <div class="card ${c.id === cAtual.id ? 'ativo' : ''} ${!c.ativo ? 'fora' : ''}">
-                    <div class="cinzel" style="font-weight:bold; color:${c.id === cAtual.id ? 'var(--ouro-brilho)' : 'var(--ouro-texto)'};">
-                        ${i+1}º ${c.is_jogador ? '🛡️' : '👹'} ${c.nome} ${!c.ativo ? '[FORA]' : ''}
+                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <span class="cinzel" style="font-weight:bold; color:${c.id === cAtual.id ? 'var(--ouro-brilho)' : 'var(--ouro-texto)'};">
+                            ${i+1}º ${c.is_jogador ? '🛡️' : '👹'} ${c.nome} ${!c.ativo ? '[FORA]' : ''}
+                        </span>
+                        <div>
+                            <button class="btn-mini btn-sangue" onclick="acaoCombate('alterar_hp', {id:'${c.id}', delta:-1})">-1 HP</button>
+                            <button class="btn-mini btn-verde" onclick="acaoCombate('alterar_hp', {id:'${c.id}', delta:1})">+1 HP</button>
+                        </div>
                     </div>
-                    <div style="font-size:0.85rem; color:var(--texto-cinza);">
+                    <div style="font-size:0.82rem; color:var(--texto-cinza); margin-top:3px;">
                         Inic: ${c.iniciativa_total} (d20:${c.iniciativa_dado}) | Barra Turno: ${c.barra_turno}%
                     </div>
+                    ${renderizarGradeAtributos(c)}
                 </div>
             `).join('');
 
@@ -1378,7 +1562,12 @@ HTML_TEMPLATE = """
                 } else if (tipo === 'inimigo') {
                     payload.categoria = document.getElementById('cadIniCat').value;
                     payload.nome = document.getElementById('cadIniNome').value;
+                    payload.hp = document.getElementById('cadIniHp').value;
+                    payload.forca = document.getElementById('cadIniFor').value;
+                    payload.int = document.getElementById('cadIniInt').value;
+                    payload.fe = document.getElementById('cadIniFe').value;
                     payload.des = document.getElementById('cadIniDes').value;
+                    payload.defesa = document.getElementById('cadIniDef').value;
                     payload.habilidades = habsTempInimigo;
                 } else if (tipo === 'territorio') {
                     payload.tid = document.getElementById('cadTerrId').value;
@@ -1405,7 +1594,11 @@ HTML_TEMPLATE = """
             }
             txt += "\n=== INIMIGOS ===\n";
             for (const [cat, lista] of Object.entries(banco.inimigos || {})) {
-                txt += `[${cat.toUpperCase()}]: ${Object.keys(lista).join(', ') || 'Nenhum'}\n`;
+                txt += `[${cat.toUpperCase()}]:\n`;
+                for (const [iniNome, iniDados] of Object.entries(lista)) {
+                    const a = obterAtributosSeguros(iniDados);
+                    txt += `  • ${iniNome} (HP:${a.hp} FOR:${fmtMod(a.forca)} INT:${fmtMod(a.int)} FÉ:${fmtMod(a.fe)} DES:${fmtMod(a.des)} DEF:${fmtMod(a.defesa)})\n`;
+                }
             }
             txt += "\n=== TERRITÓRIOS ===\n";
             for (const [tid, t] of Object.entries(banco.territorios || {})) {
